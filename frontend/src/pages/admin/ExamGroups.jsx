@@ -1,44 +1,75 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Layers, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import {
+  Users,
+  RefreshCw,
+  Save,
+  Search,
+  Layers,
+  Loader2,
+  CheckSquare,
+} from 'lucide-react';
+
 import { api } from '@/api/endpoints';
-import { asList, num, pick } from '@/api/normalize';
-import { DEMO_EXAM_GROUPS } from '@/api/demoData';
-import { useApiQuery } from '@/hooks/useApiQuery';
 import { useExams } from '@/hooks/useExams';
 import { useAdminSession } from '@/context/AdminSession';
 import { useToast } from '@/components/ui/use-toast';
-import DataTable from '@/components/common/DataTable';
+
 import PageHeader from '@/components/common/PageHeader';
 import Panel from '@/components/common/Panel';
+
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
 
-const EMPTY_GROUP = {
-  exam_id: '',
-  department: '',
-  program: '',
-  semester: '',
-  section: '',
-  batch: '',
-};
+// Supports API responses returned as arrays or wrapped objects.
+function getList(response, possibleKeys = []) {
+  if (Array.isArray(response)) return response;
+
+  for (const key of possibleKeys) {
+    if (Array.isArray(response?.[key])) {
+      return response[key];
+    }
+  }
+
+  if (Array.isArray(response?.data)) {
+    return response.data;
+  }
+
+  return [];
+}
+
+function getStudentId(student) {
+  return Number(student.id ?? student.student_id);
+}
+
+function getStudentName(student) {
+  return student.name ?? student.student_name ?? '—';
+}
+
+function getStudentValue(student, keys) {
+  for (const key of keys) {
+    if (student[key] !== undefined && student[key] !== null) {
+      return String(student[key]);
+    }
+  }
+
+  return '';
+}
+
+function getGroupStudentCount(group) {
+  return Number(
+    group.student_count ??
+    group.total_students ??
+    group.count ??
+    group.students?.length ??
+    0
+  );
+}
 
 export default function ExamGroups() {
   const { toast } = useToast();
   const { pushActivity } = useAdminSession();
-
-  const query = useApiQuery(() => api.listExamGroups(), [], {
-    demo: () => DEMO_EXAM_GROUPS,
-  });
 
   const {
     options: examOptions,
@@ -46,211 +77,235 @@ export default function ExamGroups() {
     loading: examsLoading,
   } = useExams();
 
-  const groups = useMemo(() => asList(query.data), [query.data]);
+  const [examId, setExamId] = useState('');
 
-  const [open, setOpen] = useState(false);
-  const [form, setForm] = useState(EMPTY_GROUP);
-  const [errors, setErrors] = useState({});
+  const [students, setStudents] = useState([]);
+  const [groups, setGroups] = useState([]);
+
+  const [selectedIds, setSelectedIds] = useState([]);
+
+  const [search, setSearch] = useState('');
+  const [department, setDepartment] = useState('');
+  const [program, setProgram] = useState('');
+  const [semester, setSemester] = useState('');
+  const [section, setSection] = useState('');
+  const [batch, setBatch] = useState('');
+
+  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
 
+  // Set the default examination.
   useEffect(() => {
-    if (defaultExamId && !form.exam_id) {
-      setForm((prev) => ({ ...prev, exam_id: defaultExamId }));
+    if (defaultExamId && !examId) {
+      setExamId(String(defaultExamId));
     }
-  }, [defaultExamId, form.exam_id]);
+  }, [defaultExamId, examId]);
 
-  const rows = useMemo(
-    () =>
-      groups.map((group, index) => {
-        const department = pick(group, ['department', 'dept'], '');
-        const program = pick(group, ['program', 'course'], '');
-        const semester = pick(group, ['semester', 'sem'], '');
-        const section = pick(group, ['section', 'sec'], '');
+  // Load students and automatically generated groups.
+  const loadData = async () => {
+    if (!examId) {
+      setStudents([]);
+      setGroups([]);
+      setSelectedIds([]);
+      return;
+    }
 
-        const generatedName = [
-          department,
-          semester ? `Semester ${semester}` : '',
-          section ? `Section ${section}` : '',
-        ]
-          .filter(Boolean)
-          .join(' · ');
+    setLoading(true);
+    setError('');
 
-        return {
-          id: String(pick(group, ['id', 'group_id'], `group-${index}`)),
-          name: pick(group, ['name', 'group_name', 'label'], generatedName || `Group ${index + 1}`),
-          department,
-          program,
-          semester,
-          section,
-          batch: pick(group, ['batch', 'batch_year'], ''),
-          students: num(pick(group, ['student_count', 'count', 'total_students'], null), 0),
-        };
-      }),
-    [groups],
-  );
+    try {
+      const [candidateResponse, groupResponse] = await Promise.all([
+        api.getExamCandidateStudents(Number(examId)),
+        api.getExamStudentsGrouped(Number(examId)),
+      ]);
 
-  const filterOptions = (field) => {
-    const values = Array.from(
-      new Set(rows.map((row) => String(row[field] ?? '')).filter(Boolean)),
-    ).sort();
+      const candidateList = getList(candidateResponse, [
+        'students',
+        'candidates',
+        'results',
+      ]);
 
-    return values.map((value) => ({ value, label: value }));
+      const groupList = getList(groupResponse, [
+        'groups',
+        'exam_groups',
+        'results',
+      ]);
+
+      setStudents(candidateList);
+      setGroups(groupList);
+
+      // Restore the candidates already saved for this examination.
+      const savedIds = candidateList
+        .filter((student) =>
+          student.selected === true ||
+          student.is_selected === true
+        )
+        .map(getStudentId)
+        .filter((id) => Number.isFinite(id) && id > 0);
+
+      setSelectedIds(savedIds);
+    } catch (err) {
+      setError(err.message || 'Could not load examination candidates.');
+      setStudents([]);
+      setGroups([]);
+
+      toast({
+        variant: 'destructive',
+        title: 'Unable to load candidates',
+        description: err.message || 'Please check the backend connection.',
+      });
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const handleCreate = async (event) => {
-    event.preventDefault();
+  useEffect(() => {
+    loadData();
+    // Reload whenever the selected examination changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [examId]);
 
-    const nextErrors = {};
+  // Generate dropdown options from the available students.
+  const filterOptions = useMemo(() => {
+    const getUniqueValues = (field) =>
+      [...new Set(
+        students
+          .map((student) => getStudentValue(student, [field]))
+          .filter(Boolean)
+      )].sort();
 
-    if (!form.exam_id) {
-      nextErrors.exam_id = 'Select an examination.';
+    return {
+      departments: getUniqueValues('department'),
+      programs: getUniqueValues('program'),
+      semesters: getUniqueValues('semester'),
+      sections: getUniqueValues('section'),
+      batches: getUniqueValues('batch'),
+    };
+  }, [students]);
+
+  // Apply search and academic filters.
+  const filteredStudents = useMemo(() => {
+    const searchValue = search.trim().toLowerCase();
+
+    return students.filter((student) => {
+      const matchesSearch =
+        !searchValue ||
+        [
+          getStudentName(student),
+          student.enrollment_no,
+          student.roll_no,
+          student.department,
+          student.program,
+        ]
+          .filter(Boolean)
+          .some((value) =>
+            String(value).toLowerCase().includes(searchValue)
+          );
+
+      return (
+        matchesSearch &&
+        (!department || String(student.department ?? '') === department) &&
+        (!program || String(student.program ?? '') === program) &&
+        (!semester || String(student.semester ?? '') === semester) &&
+        (!section || String(student.section ?? '') === section) &&
+        (!batch || String(student.batch ?? '') === batch)
+      );
+    });
+  }, [
+    students,
+    search,
+    department,
+    program,
+    semester,
+    section,
+    batch,
+  ]);
+
+  const visibleIds = filteredStudents
+    .map(getStudentId)
+    .filter((id) => Number.isFinite(id) && id > 0);
+
+  const selectedCount = selectedIds.length;
+
+  const visibleSelectedCount = visibleIds.filter((id) =>
+    selectedIds.includes(id)
+  ).length;
+
+  const allVisibleSelected =
+    visibleIds.length > 0 &&
+    visibleSelectedCount === visibleIds.length;
+
+  const handleStudentToggle = (studentId, checked) => {
+    setSelectedIds((previous) => {
+      if (checked) {
+        return previous.includes(studentId)
+          ? previous
+          : [...previous, studentId];
+      }
+
+      return previous.filter((id) => id !== studentId);
+    });
+  };
+
+  // Select or deselect only the currently visible students.
+  const handleToggleVisible = (checked) => {
+    setSelectedIds((previous) => {
+      if (checked) {
+        return [...new Set([...previous, ...visibleIds])];
+      }
+
+      return previous.filter((id) => !visibleIds.includes(id));
+    });
+  };
+
+  const handleSave = async () => {
+    if (!examId) {
+      toast({
+        variant: 'destructive',
+        title: 'Select an examination first',
+      });
+      return;
     }
-
-    if (!form.department.trim()) {
-      nextErrors.department = 'Enter the department.';
-    }
-
-    if (!form.semester.trim() || !/^\d+$/.test(form.semester.trim())) {
-      nextErrors.semester = 'Enter a valid semester number.';
-    }
-
-    setErrors(nextErrors);
-
-    if (Object.keys(nextErrors).length) return;
-
-    const groupName = [
-      form.department.trim(),
-      `Semester ${form.semester.trim()}`,
-      form.section.trim() ? `Section ${form.section.trim()}` : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
 
     setSaving(true);
 
     try {
-      await api.createExamGroup({
-        exam_id: Number(form.exam_id),
-        department: form.department.trim(),
-        program: form.program.trim(),
-        semester: Number(form.semester.trim()),
-        section: form.section.trim(),
-        batch: form.batch.trim(),
-      });
+      await api.saveExamCandidates(
+        Number(examId),
+        selectedIds
+      );
 
       toast({
-        title: 'Exam group created',
-        description: `${groupName} was created successfully.`,
+        title: 'Candidates saved successfully',
+        description: `${selectedIds.length} student(s) selected for this examination.`,
       });
 
-      pushActivity(`Created exam group ${groupName}`);
+      pushActivity(
+        `Saved ${selectedIds.length} examination candidates`
+      );
 
-      setOpen(false);
-      setForm({ ...EMPTY_GROUP, exam_id: defaultExamId });
-      setErrors({});
-      query.reload();
-    } catch (error) {
+      // Reload saved candidates and automatically generated groups.
+      await loadData();
+    } catch (err) {
       toast({
         variant: 'destructive',
-        title: 'Could not create the group',
-        description: error.message,
+        title: 'Could not save candidates',
+        description: err.message || 'Please try again.',
       });
     } finally {
       setSaving(false);
     }
   };
-  const handleDelete = async (group) => {
-    const confirmed = window.confirm(
-      `Are you sure you want to delete ${group.name}?`
-    );
 
-    if (!confirmed) return;
-
-    try {
-      await api.deleteExamGroup(group.id);
-
-      toast({
-        title: 'Exam group deleted',
-        description: `${group.name} was deleted successfully.`,
-      });
-
-      pushActivity(`Deleted exam group ${group.name}`);
-
-      query.reload();
-    } catch (error) {
-      toast({
-        variant: 'destructive',
-        title: 'Could not delete exam group',
-        description: error.message,
-      });
-    }
+  const clearFilters = () => {
+    setSearch('');
+    setDepartment('');
+    setProgram('');
+    setSemester('');
+    setSection('');
+    setBatch('');
   };
-
-  const columns = [
-    {
-      key: 'name',
-      header: 'Exam group',
-      sortable: true,
-      render: (row) => (
-        <span className="font-medium text-slate-800">{row.name}</span>
-      ),
-    },
-    {
-      key: 'actions',
-      header: 'Actions',
-      render: (row) => (
-        <Button
-          variant="outline"
-          size="sm"
-          className="rounded-lg border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700"
-          onClick={() => handleDelete(row)}
-        >
-          <Trash2 className="mr-1 h-4 w-4" />
-          Delete
-        </Button>
-      ),
-    },
-    {
-      key: 'department',
-      header: 'Department',
-      sortable: true,
-      render: (row) => row.department || '—',
-    },
-    {
-      key: 'program',
-      header: 'Program / Semester',
-      render: (row) => (
-        <span className="whitespace-nowrap">
-          {[row.program, row.semester ? `Sem ${row.semester}` : '']
-            .filter(Boolean)
-            .join(' · ') || '—'}
-        </span>
-      ),
-    },
-    {
-      key: 'section',
-      header: 'Section',
-      render: (row) => row.section || '—',
-    },
-    {
-      key: 'batch',
-      header: 'Batch',
-      render: (row) => (
-        <span className="whitespace-nowrap">{row.batch || '—'}</span>
-      ),
-    },
-    {
-      key: 'students',
-      header: 'Candidates',
-      align: 'right',
-      sortable: true,
-      render: (row) => (
-        <span className="font-medium text-slate-800">
-          {row.students || '—'}
-        </span>
-      ),
-    },
-  ];
 
   return (
     <div className="space-y-6">
@@ -260,252 +315,426 @@ export default function ExamGroups() {
           { label: 'Administration' },
           { label: 'Exam groups' },
         ]}
-        description="Organise candidates by department, program, semester, section and batch so an examination can be allocated group by group."
+        description="Select examination candidates. Academic groups are generated automatically from the saved candidates."
         actions={
-          <>
-            <Button
-              variant="outline"
-              className="rounded-xl border-slate-200"
-              onClick={query.reload}
-              disabled={query.loading}
-            >
-              <RefreshCw
-                className={`h-4 w-4 ${query.loading ? 'animate-spin motion-reduce:animate-none' : ''
-                  }`}
-              />
-              Refresh
-            </Button>
-
-            <Button
-              className="rounded-xl"
-              onClick={() => {
-                setForm((prev) => ({
-                  ...prev,
-                  exam_id: prev.exam_id || defaultExamId,
-                }));
-                setOpen(true);
-              }}
-            >
-              <Plus className="h-4 w-4" />
-              New exam group
-            </Button>
-          </>
+          <Button
+            variant="outline"
+            className="rounded-xl"
+            onClick={loadData}
+            disabled={loading || !examId}
+          >
+            <RefreshCw
+              className={`mr-2 h-4 w-4 ${
+                loading ? 'animate-spin' : ''
+              }`}
+            />
+            Refresh
+          </Button>
         }
       />
 
+      {/* Examination selector */}
       <Panel
-        title="Groups"
-        description={`${rows.length} group(s) returned by your backend.`}
-        bodyClassName="p-0"
+        title="Select examination"
+        description="Choose the examination for which you want to manage candidates."
       >
-        <DataTable
-          columns={columns}
-          rows={rows}
-          loading={query.loading}
-          getRowKey={(row) => row.id}
-          searchFields={[
-            (row) => row.name,
-            (row) => row.department,
-            (row) => row.batch,
-          ]}
-          searchPlaceholder="Search groups…"
-          filters={[
-            {
-              key: 'department',
-              label: 'Department',
-              options: filterOptions('department'),
-            },
-            {
-              key: 'program',
-              label: 'Program',
-              options: filterOptions('program'),
-            },
-            {
-              key: 'semester',
-              label: 'Semester',
-              options: filterOptions('semester'),
-            },
-            {
-              key: 'section',
-              label: 'Section',
-              options: filterOptions('section'),
-            },
-          ]}
-          pageSize={10}
-          emptyTitle="No exam groups yet"
-          emptyDescription="Create a group such as CSE · Semester 5 · Section A to organise the candidates who sit together."
-          emptyIcon={Layers}
-        />
+        <div className="max-w-xl space-y-2">
+          <Label htmlFor="candidate-exam">Examination</Label>
+
+          <select
+            id="candidate-exam"
+            value={examId}
+            onChange={(event) => setExamId(event.target.value)}
+            disabled={examsLoading || examOptions.length === 0}
+            className="h-11 w-full rounded-md border border-slate-200 bg-background px-3 text-sm"
+          >
+            <option value="">Select examination</option>
+
+            {examOptions.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+
+          {!examsLoading && examOptions.length === 0 && (
+            <p className="text-sm text-rose-600">
+              No examinations found. Create an examination first.
+            </p>
+          )}
+        </div>
       </Panel>
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="max-w-xl rounded-2xl border-slate-200">
-          <DialogHeader>
-            <DialogTitle className="font-display text-xl">
-              New exam group
-            </DialogTitle>
-            <DialogDescription className="text-sm text-slate-500">
-              Posted to{' '}
-              <span className="font-mono text-[11px]">
-                POST /exam-groups
-              </span>{' '}
-              on your backend.
-            </DialogDescription>
-          </DialogHeader>
+      {/* Candidate statistics */}
+      <div className="grid gap-4 sm:grid-cols-3">
+        <div className="rounded-xl border bg-white p-4">
+          <div className="flex items-center gap-3">
+            <Users className="h-5 w-5 text-blue-600" />
+            <span className="text-sm text-slate-500">
+              Available students
+            </span>
+          </div>
+          <p className="mt-3 text-2xl font-semibold">
+            {students.length}
+          </p>
+        </div>
 
-          <form onSubmit={handleCreate} noValidate className="space-y-4">
-            <div className="space-y-2">
-              <Label htmlFor="group-exam">Examination *</Label>
+        <div className="rounded-xl border bg-white p-4">
+          <div className="flex items-center gap-3">
+            <CheckSquare className="h-5 w-5 text-emerald-600" />
+            <span className="text-sm text-slate-500">
+              Selected candidates
+            </span>
+          </div>
+          <p className="mt-3 text-2xl font-semibold">
+            {selectedCount}
+          </p>
+        </div>
 
+        <div className="rounded-xl border bg-white p-4">
+          <div className="flex items-center gap-3">
+            <Layers className="h-5 w-5 text-violet-600" />
+            <span className="text-sm text-slate-500">
+              Generated groups
+            </span>
+          </div>
+          <p className="mt-3 text-2xl font-semibold">
+            {groups.length}
+          </p>
+        </div>
+      </div>
+
+      {/* Candidate selection */}
+      <Panel
+        title="Candidate selection"
+        description="Select students who are eligible to appear in this examination."
+      >
+        <div className="space-y-5">
+          {/* Search */}
+          <div className="relative">
+            <Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
+            <Input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search by name, enrollment number or roll number..."
+              className="h-11 pl-9"
+            />
+          </div>
+
+          {/* Academic filters */}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="space-y-1">
+              <Label>Department</Label>
               <select
-                id="group-exam"
-                value={form.exam_id}
-                onChange={(event) =>
-                  setForm((prev) => ({
-                    ...prev,
-                    exam_id: event.target.value,
-                  }))
-                }
-                disabled={examsLoading || examOptions.length === 0}
-                className="h-11 w-full rounded-md border border-slate-200 bg-background px-3 text-sm"
-                aria-invalid={!!errors.exam_id}
+                value={department}
+                onChange={(event) => setDepartment(event.target.value)}
+                className="h-10 w-full rounded-md border border-slate-200 bg-background px-2 text-sm"
               >
-                <option value="">Select examination</option>
-                {examOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
+                <option value="">All departments</option>
+                {filterOptions.departments.map((value) => (
+                  <option key={value} value={value}>{value}</option>
                 ))}
               </select>
-
-              {errors.exam_id && (
-                <p className="text-xs font-medium text-rose-600">
-                  {errors.exam_id}
-                </p>
-              )}
-
-              {!examsLoading && examOptions.length === 0 && (
-                <p className="text-xs text-rose-600">
-                  No examinations found. Create an examination first.
-                </p>
-              )}
             </div>
 
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-2">
-                <Label htmlFor="group-department">Department *</Label>
-                <Input
-                  id="group-department"
-                  value={form.department}
-                  onChange={(event) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      department: event.target.value,
-                    }))
-                  }
-                  placeholder="Computer Science"
-                  aria-invalid={!!errors.department}
-                  className="h-11 border-slate-200"
-                />
-                {errors.department && (
-                  <p className="text-xs font-medium text-rose-600">
-                    {errors.department}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="group-program">Program</Label>
-                <Input
-                  id="group-program"
-                  value={form.program}
-                  onChange={(event) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      program: event.target.value,
-                    }))
-                  }
-                  placeholder="B.Tech"
-                  className="h-11 border-slate-200"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="group-semester">Semester *</Label>
-                <Input
-                  id="group-semester"
-                  value={form.semester}
-                  onChange={(event) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      semester: event.target.value,
-                    }))
-                  }
-                  placeholder="5"
-                  inputMode="numeric"
-                  aria-invalid={!!errors.semester}
-                  className="h-11 border-slate-200"
-                />
-                {errors.semester && (
-                  <p className="text-xs font-medium text-rose-600">
-                    {errors.semester}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-2">
-                <Label htmlFor="group-section">Section</Label>
-                <Input
-                  id="group-section"
-                  value={form.section}
-                  onChange={(event) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      section: event.target.value,
-                    }))
-                  }
-                  placeholder="A"
-                  className="h-11 border-slate-200"
-                />
-              </div>
-
-              <div className="space-y-2 sm:col-span-2">
-                <Label htmlFor="group-batch">Batch</Label>
-                <Input
-                  id="group-batch"
-                  value={form.batch}
-                  onChange={(event) =>
-                    setForm((prev) => ({
-                      ...prev,
-                      batch: event.target.value,
-                    }))
-                  }
-                  placeholder="2022-2026"
-                  className="h-11 border-slate-200"
-                />
-              </div>
+            <div className="space-y-1">
+              <Label>Program</Label>
+              <select
+                value={program}
+                onChange={(event) => setProgram(event.target.value)}
+                className="h-10 w-full rounded-md border border-slate-200 bg-background px-2 text-sm"
+              >
+                <option value="">All programs</option>
+                {filterOptions.programs.map((value) => (
+                  <option key={value} value={value}>{value}</option>
+                ))}
+              </select>
             </div>
 
-            <DialogFooter className="gap-2">
+            <div className="space-y-1">
+              <Label>Semester</Label>
+              <select
+                value={semester}
+                onChange={(event) => setSemester(event.target.value)}
+                className="h-10 w-full rounded-md border border-slate-200 bg-background px-2 text-sm"
+              >
+                <option value="">All semesters</option>
+                {filterOptions.semesters.map((value) => (
+                  <option key={value} value={value}>{value}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <Label>Section</Label>
+              <select
+                value={section}
+                onChange={(event) => setSection(event.target.value)}
+                className="h-10 w-full rounded-md border border-slate-200 bg-background px-2 text-sm"
+              >
+                <option value="">All sections</option>
+                {filterOptions.sections.map((value) => (
+                  <option key={value} value={value}>{value}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <Label>Batch</Label>
+              <select
+                value={batch}
+                onChange={(event) => setBatch(event.target.value)}
+                className="h-10 w-full rounded-md border border-slate-200 bg-background px-2 text-sm"
+              >
+                <option value="">All batches</option>
+                {filterOptions.batches.map((value) => (
+                  <option key={value} value={value}>{value}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="text-sm text-slate-500">
+              Showing {filteredStudents.length} of {students.length} students
+              {' · '}
+              {selectedCount} selected
+            </div>
+
+            <div className="flex flex-wrap gap-2">
               <Button
                 type="button"
+                size="sm"
                 variant="outline"
-                onClick={() => setOpen(false)}
-                disabled={saving}
+                onClick={clearFilters}
               >
-                Cancel
+                Clear filters
               </Button>
 
-              <Button type="submit" disabled={saving || examsLoading || examOptions.length === 0}>
-                {saving && (
-                  <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" />
-                )}
-                Create group
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => handleToggleVisible(!allVisibleSelected)}
+                disabled={visibleIds.length === 0}
+              >
+                {allVisibleSelected
+                  ? 'Deselect visible'
+                  : 'Select visible'}
               </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
+            </div>
+          </div>
+
+          {error && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
+              {error}
+            </div>
+          )}
+
+          {/* Students table */}
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full min-w-[850px] text-left text-sm">
+              <thead className="bg-slate-50 text-slate-600">
+                <tr>
+                  <th className="w-12 px-4 py-3">
+                    <input
+                      type="checkbox"
+                      checked={allVisibleSelected}
+                      onChange={(event) =>
+                        handleToggleVisible(event.target.checked)
+                      }
+                      disabled={visibleIds.length === 0 || loading}
+                      aria-label="Select all visible students"
+                      className="h-4 w-4 rounded"
+                    />
+                  </th>
+                  <th className="px-4 py-3">Student</th>
+                  <th className="px-4 py-3">Enrollment No.</th>
+                  <th className="px-4 py-3">Roll No.</th>
+                  <th className="px-4 py-3">Department</th>
+                  <th className="px-4 py-3">Program</th>
+                  <th className="px-4 py-3">Semester</th>
+                  <th className="px-4 py-3">Section</th>
+                  <th className="px-4 py-3">Batch</th>
+                </tr>
+              </thead>
+
+              <tbody className="divide-y divide-slate-100">
+                {loading ? (
+                  <tr>
+                    <td colSpan={9} className="px-4 py-10 text-center">
+                      <Loader2 className="mx-auto h-5 w-5 animate-spin text-slate-500" />
+                      <p className="mt-2 text-sm text-slate-500">
+                        Loading students...
+                      </p>
+                    </td>
+                  </tr>
+                ) : filteredStudents.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={9}
+                      className="px-4 py-10 text-center text-slate-500"
+                    >
+                      No students found for the selected filters.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredStudents.map((student) => {
+                    const id = getStudentId(student);
+
+                    return (
+                      <tr
+                        key={id}
+                        className="hover:bg-slate-50"
+                      >
+                        <td className="px-4 py-3">
+                          <input
+                            type="checkbox"
+                            checked={selectedIds.includes(id)}
+                            onChange={(event) =>
+                              handleStudentToggle(id, event.target.checked)
+                            }
+                            className="h-4 w-4 rounded"
+                            aria-label={`Select ${getStudentName(student)}`}
+                          />
+                        </td>
+
+                        <td className="px-4 py-3 font-medium text-slate-800">
+                          {getStudentName(student)}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          {student.enrollment_no || '—'}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          {student.roll_no || '—'}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          {student.department || '—'}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          {student.program || '—'}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          {student.semester || '—'}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          {student.section || '—'}
+                        </td>
+
+                        <td className="px-4 py-3">
+                          {student.batch || '—'}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Save candidates */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+            <p className="text-sm text-slate-500">
+              Save your selection before proceeding to seating allocation.
+            </p>
+
+            <Button
+              onClick={handleSave}
+              disabled={saving || loading || !examId}
+              className="rounded-xl"
+            >
+              {saving ? (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              ) : (
+                <Save className="mr-2 h-4 w-4" />
+              )}
+              {saving ? 'Saving...' : 'Save candidates'}
+            </Button>
+          </div>
+        </div>
+      </Panel>
+
+      {/* Automatically generated groups */}
+      <Panel
+        title="Automatically generated academic groups"
+        description="Groups are generated from the candidates saved for the selected examination."
+      >
+        {groups.length === 0 ? (
+          <div className="py-8 text-center">
+            <Layers className="mx-auto h-8 w-8 text-slate-300" />
+            <p className="mt-3 font-medium text-slate-700">
+              No groups available
+            </p>
+            <p className="mt-1 text-sm text-slate-500">
+              Select and save examination candidates to generate groups.
+            </p>
+          </div>
+        ) : (
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {groups.map((group, index) => {
+              const groupName = [
+                group.department,
+                group.program,
+                group.semester ? `Semester ${group.semester}` : '',
+                group.section ? `Section ${group.section}` : '',
+                group.batch ? `Batch ${group.batch}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · ');
+
+              return (
+                <div
+                  key={`${group.department}-${group.program}-${group.semester}-${group.section}-${group.batch}-${index}`}
+                  className="rounded-xl border border-slate-200 p-4"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="font-semibold text-slate-800">
+                        {groupName || `Group ${index + 1}`}
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Academic group
+                      </p>
+                    </div>
+
+                    <span className="rounded-full bg-blue-50 px-3 py-1 text-sm font-semibold text-blue-700">
+                      {getGroupStudentCount(group)} students
+                    </span>
+                  </div>
+
+                  {Array.isArray(group.students) && (
+                    <div className="mt-3 border-t pt-3">
+                      <p className="text-xs font-medium text-slate-500">
+                        Students in this group
+                      </p>
+
+                      <div className="mt-2 space-y-1">
+                        {group.students.map((student, studentIndex) => (
+                          <p
+                            key={student.id ?? student.student_id ?? studentIndex}
+                            className="text-sm text-slate-600"
+                          >
+                            {getStudentName(student)}
+                            {student.roll_no
+                              ? ` (${student.roll_no})`
+                              : ''}
+                          </p>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Panel>
     </div>
   );
 }

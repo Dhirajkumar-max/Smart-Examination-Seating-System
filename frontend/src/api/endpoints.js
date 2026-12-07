@@ -25,6 +25,25 @@ export const api = {
   getExamStudents: (examId) => request(`/exams/${examId}/students`),
   getExamStudentsGrouped: (examId) => request(`/exams/${examId}/students/grouped`),
 
+
+  /* exam candidate selection------------------------------------*/
+  getExamCandidateStudents: (examId, query) =>
+    request(`/exams/${examId}/candidate-students`, { query }),
+
+  saveExamCandidates: (examId, studentIds) =>
+    request(`/exams/${examId}/candidates`, {
+      method: 'PUT',
+      body: { student_ids: studentIds },
+    }),
+
+  getExamCandidates: (examId) =>
+    request(`/exams/${examId}/candidates`),
+
+  removeExamCandidate: (examId, studentId) =>
+    request(`/exams/${examId}/candidates/${studentId}`, {
+      method: 'DELETE',
+    }),
+
   /* rooms, benches, seats -------------------------------------------- */
   listRooms: (query) => request('/rooms', { query }),
   createRoom: (payload) => request('/rooms', { method: 'POST', body: payload }),

@@ -142,40 +142,57 @@ export default function Allocation() {
   }, [allocateResult]);
 
 
+
   const allocationRows = useMemo(
     () =>
       allocations.map((item, index) => {
-        // Backend may return room as an object instead of a string
-        const roomData =
+        const student =
+          item.student && typeof item.student === 'object'
+            ? item.student
+            : {};
+
+        const room =
           item.room && typeof item.room === 'object'
             ? item.room
             : {};
 
-        const roomValue =
-          item.room_number ??
-          item.room_name ??
-          (typeof item.room === 'string' ? item.room : '') ??
-          pick(roomData, ['room_number', 'room_name', 'name'], '');
-
-        const buildingValue =
-          item.building ??
-          item.building_name ??
-          pick(roomData, ['building', 'building_name'], '');
+        const seat =
+          item.seat && typeof item.seat === 'object'
+            ? item.seat
+            : {};
 
         return {
-          id: String(pick(item, ['id', 'allocation_id'], `allocation-${index}`)),
-          name: pick(item, ['student_name', 'name', 'full_name'], '—'),
-          enrollment: pick(item, ['enrollment_number', 'enrollment_no', 'enrollment'], ''),
-          roll: pick(item, ['roll_number', 'roll_no', 'roll'], ''),
-          building: typeof buildingValue === 'object' ? '' : String(buildingValue || ''),
-          room: typeof roomValue === 'object' ? '' : String(roomValue || ''),
-          row: pick(item, ['row_number', 'row_no', 'row'], ''),
-          bench: pick(item, ['bench_number', 'bench_no', 'bench'], ''),
-          seat: pick(item, ['seat_number', 'seat_no', 'seat', 'seat_position'], ''),
+          id: String(
+            item.allocation_id ?? item.id ?? `allocation-${index}`
+          ),
+
+          name: student.name ?? item.student_name ?? '—',
+
+          enrollment:
+            student.enrollment_no ?? item.enrollment_no ?? '—',
+
+          roll:
+            student.roll_no ?? item.roll_no ?? '—',
+
+          building:
+            room.building ?? item.building ?? '—',
+
+          room:
+            room.room_number ?? item.room_number ?? '—',
+
+          row:
+            seat.row_number ?? item.row_number ?? '',
+
+          bench:
+            seat.bench_number ?? item.bench_number ?? '',
+
+          seat:
+            seat.seat_position ?? item.seat_position ?? '',
         };
       }),
     [allocations],
   );
+
 
 
   const columns = [

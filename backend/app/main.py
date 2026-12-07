@@ -2163,7 +2163,7 @@ from fastapi.responses import StreamingResponse
 from app.reports import generate_seating_plan_pdf, generate_attendance_pdf
 
 @app.get("/exams/{exam_id}/rooms/{room_id}/pdf/seating-plan")
-def get_seating_plan_pdf_endpoint(exam_id: int, room_id: int , current_user=Depends(require_admin)):
+def get_seating_plan_pdf_endpoint(exam_id: int, room_id: int ):
     from app.database import SessionLocal
     from app.models import Exam, Room, Bench, Seat, Allocation, Student
     
@@ -2199,7 +2199,7 @@ def get_seating_plan_pdf_endpoint(exam_id: int, room_id: int , current_user=Depe
         db.close()
 
 @app.get("/exams/{exam_id}/rooms/{room_id}/pdf/attendance")
-def get_attendance_pdf_endpoint(exam_id: int, room_id: int , current_user=Depends(require_admin)):
+def get_attendance_pdf_endpoint(exam_id: int, room_id: int ):
     from app.database import SessionLocal
     from app.models import Exam, Room, Bench, Seat, Allocation, Student
     
